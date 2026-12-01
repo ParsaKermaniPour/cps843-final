@@ -1,0 +1,71 @@
+\documentclass[11pt]{article}
+
+\usepackage[margin=0.6in]{geometry}
+\usepackage{booktabs}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{titlesec}
+\usepackage[colorlinks=true, linkcolor=black, urlcolor=blue]{hyperref}
+
+\pagestyle{empty}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{0.4em}
+\titleformat{\section}{\large\bfseries}{}{0pt}{}
+\titlespacing*{\section}{0pt}{0.75em}{0.2em}
+\setlist{nosep, leftmargin=1.5em}
+
+\begin{document}
+
+{\centering
+{\Large\bfseries Is Iris Matching Good Enough for Biometric Authentication?}\\[0.15em]
+{\large Comparing Classical and Deep Learning Matchers} --- CPS 843 Progress Report, Group 69\par}
+
+\noindent\begin{tabular}{@{}l@{\hspace{1.5em}}l@{}}
+\textbf{Uttiya Dutta} & SIFT + RANSAC matcher; classical segmentation baseline \\
+\textbf{Felix Nguyen} & ResNet18 + ArcFace matcher; segmentation and unwrapping pipeline \\
+\textbf{Parsa Kermani Pour} & Log-Gabor matcher; shared evaluation framework; writing lead
+\end{tabular}
+
+\section*{Problem \& Approach}
+A biometric authentication system has to decide, from one image, whether an iris belongs to a registered user. The iris is a strong biometric because its texture is distinctive and stable, similar to a fingerprint. However, eyelids, lashes, reflections and pupil dilation make matching hard. Our pipeline therefore first isolates the iris with a pre-trained segmentation CNN (\href{https://github.com/worldcoin/open-iris}{Worldcoin open-iris}) and unwraps it into a normalized polar strip, which removes the effect of eye position and pupil size. We then compare three matchers: Daugman-style Log-Gabor iris codes, SIFT keypoints with RANSAC verification, and a learned ResNet18 + ArcFace embedding.
+
+\section*{Project Objectives}
+Our goal, and expected outcome, is a working iris verification pipeline and a clear answer on which matcher to use and how strict its accept/reject cutoff can be. We ask:
+\begin{itemize}
+  \item \textbf{Main question:} which matcher gives the best true accept rate (TAR) at a low false accept rate (FAR), and is any good enough for authentication?
+  \item How well does SIFT, a general-purpose feature, handle iris texture, and how much does RANSAC help?
+  \item How much does segmentation quality matter (CNN vs.\ classical segmentation)?
+\end{itemize}
+\textbf{Hypothesis:} Log-Gabor's phase codes make impostor comparisons behave like coin flips (Hamming distance near 0.5), so impostors rarely score high by chance and its TAR should hold up as the FAR limit gets stricter, while the other two degrade faster. RANSAC should help SIFT by rejecting chance matches that disagree on the shift, and CNN segmentation should help all three by masking eyelids and lashes, which look alike in everyone.
+
+\section*{Experimental Methodology}
+We use \href{https://www.kaggle.com/datasets/sondosaabed/casia-iris-thousand}{CASIA-Iris-Thousand} (20,000 infrared images, 2,000 eyes, 10 images each; other datasets may be added later), split by person into about 70/10/20\% train/validation/test, so neither eye of a test person is seen in training. Each image is preprocessed by segmenting the iris and unwrapping it into a $64\times512$ pixel strip. Classical segmentation and raw SIFT will serve as baselines. Hyperparameters will be tuned with 5-fold nested cross-validation, so tuning never sees the test fold. Our main metric is TAR at a fixed low FAR, since an authentication system should rather reject a genuine user than admit an impostor. We also report EER and ROC curves. Tools: Python, OpenCV, ONNX Runtime and PyTorch.
+
+\section*{Project Status \& Timeline}
+We have a working proof of concept of the full pipeline (segmentation, unwrapping, all three matchers and evaluation). Its preliminary results on a single split of unseen people are below (left). Log-Gabor loses the least TAR as the FAR limit tightens (7 points, vs.\ 17 for ResNet18 + ArcFace), which fits our hypothesis. But with one split and SIFT only on a subset, the comparison is not yet fair.
+
+\noindent\begin{minipage}[t]{0.52\textwidth}
+\vspace{0pt}\centering\renewcommand{\arraystretch}{1.1}
+\begin{tabular}{lccc}
+\toprule
+ & & \multicolumn{2}{c}{TAR @ FAR} \\
+\cmidrule(l){3-4}
+Method & EER & 0.1\% & 0.01\% \\
+\midrule
+Log-Gabor & 2.8\% & 91.0\% & 84.2\% \\
+ResNet18 + ArcFace & 3.5\% & 78.6\% & 61.2\% \\
+SIFT (500-image subset) & 17.5\% & 39.3\% & 28.0\% \\
+\bottomrule
+\end{tabular}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.45\textwidth}
+\vspace{0pt}\textbf{Remaining timeline:}
+\begin{itemize}
+  \item \textbf{Dec 2--4:} shared splits and evaluation code, segmentation baseline, full RANSAC.
+  \item \textbf{Dec 4--8:} each member tunes their matcher and tests what each part contributes.
+  \item \textbf{Dec 8--10:} nested cross-validation of all three on the same folds.
+  \item \textbf{Dec 10--14:} final results, figures and report.
+\end{itemize}
+\end{minipage}
+
+\end{document}

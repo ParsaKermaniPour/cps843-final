@@ -1,0 +1,29 @@
+# OS / editor
+.DS_Store
+.vscode/
+
+# Python
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+.venv/
+venv/
+
+# Large model weights (downloaded by the notebook)
+models/
+*.onnx
+*.pt
+*.pth
+
+# Datasets / caches
+data/
+*.npy
+*.npz
+
+# LaTeX build files
+*.aux
+*.log
+*.out
+*.fls
+*.fdb_latexmk
+*.synctex.gz
