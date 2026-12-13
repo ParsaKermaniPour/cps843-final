@@ -1,0 +1,11 @@
+[project]
+name = "cps843-final"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "ipykernel>=7.4.0",
+    "kagglehub>=1.0.3",
+    "pandas>=3.1.2",
+]
