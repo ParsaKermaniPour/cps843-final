@@ -7,5 +7,6 @@ requires-python = ">=3.12"
 dependencies = [
     "ipykernel>=7.4.0",
     "kagglehub>=1.0.3",
+    "opencv-python>=5.1.0.95",
     "pandas>=3.1.2",
 ]

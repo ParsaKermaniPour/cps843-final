@@ -50,7 +50,11 @@ matplotlib-inline==0.2.2
 nest-asyncio2==1.7.4
     # via ipykernel
 numpy==2.5.5
-    # via pandas
+    # via
+    #   opencv-python
+    #   pandas
+opencv-python==5.1.0.95
+    # via cps843-final
 packaging==26.4
     # via
     #   ipykernel
