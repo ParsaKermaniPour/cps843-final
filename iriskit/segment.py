@@ -1,0 +1,58 @@
+import cv2 as cv
+import numpy as np
+import onnxruntime as ort
+from huggingface_hub import hf_hub_download
+
+OUTPUT_DIR = "model"
+
+# Worldcoin open-iris segmentation CNN (https://github.com/worldcoin/open-iris)
+MODEL_REPO = "Worldcoin/iris-semantic-segmentation"
+MODEL_FILE = "iris_semseg_upp_scse_mobilenetv2.onnx"
+
+MODEL_INPUT_SIZE = (640, 480)
+CLASSES = ["eyeball", "iris", "pupil", "eyelashes"]
+MEAN = np.array([0.485, 0.456, 0.406])
+STD = np.array([0.229, 0.224, 0.225])
+
+def load_segmenter(output_dir=OUTPUT_DIR) -> ort.InferenceSession:
+  ''' Downloads the segmentation model into output_dir (once) and loads it, on GPU if available. '''
+  path = hf_hub_download(repo_id=MODEL_REPO, filename=MODEL_FILE, cache_dir=output_dir)
+  if "CUDAExecutionProvider" in ort.get_available_providers():
+    ort.preload_dlls()
+  return ort.InferenceSession(path, providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+
+def segment_image(model: ort.InferenceSession, image: np.ndarray) -> dict[str, np.ndarray]:
+  ''' Segments a grayscale eye image. Returns one boolean mask per class, the same size as the image. '''
+  x = cv.resize(image, MODEL_INPUT_SIZE).astype(np.float32) / 255
+  x = (np.stack([x] * 3, axis=-1) - MEAN) / STD
+  x = x.transpose(2, 0, 1)[None].astype(np.float32)
+  probabilities = model.run(None, {model.get_inputs()[0].name: x})[0][0]
+
+  height, width = image.shape
+  return {
+    name: cv.resize(p, (width, height), interpolation=cv.INTER_NEAREST) >= 0.5
+    for name, p in zip(CLASSES, probabilities)
+  }
+  
+def find_circle(mask):
+  ''' Returns the circle (x, y, radius) around the biggest shape in the mask. '''
+  contours, _ = cv.findContours(mask.astype(np.uint8), cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)
+  biggest = max(contours, key=cv.contourArea)
+  (x, y), radius = cv.minEnclosingCircle(biggest)
+  return x, y, radius
+
+def visible_iris(masks, image):
+  ''' True where we can see real iris: not pupil, not eyelash, not a light reflection. '''
+  return masks["iris"] & ~masks["pupil"] & ~masks["eyelashes"] & (image < 250)
+
+def unwrap_iris(image, pupil, iris, size=(64, 512)):
+  ''' Unrolls the iris ring into a height x width strip. '''
+  (px, py, pr), (ix, iy, ir) = pupil, iris
+  height, width = size
+  
+  angle = np.linspace(0, 2 * np.pi, width, endpoint=False)  # one per column
+  t = np.linspace(0, 1, height)[:, None]                    # one per row: 0 = pupil edge, 1 = iris edge
+
+  x = (1 - t) * (px + pr * np.cos(angle)) + t * (ix + ir * np.cos(angle))
+  y = (1 - t) * (py + pr * np.sin(angle)) + t * (iy + ir * np.sin(angle))
+  return cv.remap(image, x.astype(np.float32), y.astype(np.float32), cv.INTER_LINEAR)

@@ -10,7 +10,7 @@ __pycache__/
 venv/
 
 # Large model weights (downloaded by the notebook)
-models/
+model/
 *.onnx
 *.pt
 *.pth
