@@ -27,3 +27,7 @@ data/
 *.fls
 *.fdb_latexmk
 *.synctex.gz
+
+# Environment variables
+.env
+env
