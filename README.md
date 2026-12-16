@@ -41,6 +41,9 @@ Open `project.ipynb` in VS Code and select the `.venv` environment as the kernel
 The first data cell downloads the dataset from Kaggle into `data/` (about 540 MB, not tracked by git).
 Later runs reuse the downloaded copy.
 
+Slow results (unwrapped irises and tuning scores) are saved in `cache/`, also not tracked by git.
+Without those files, the notebook computes them again, which can take an hour or more.
+
 ## Updating `requirements.txt`
 
 `requirements.txt` is generated from uv, so the two always match. After adding or removing a

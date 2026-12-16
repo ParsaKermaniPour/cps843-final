@@ -14,15 +14,23 @@ CLASSES = ["eyeball", "iris", "pupil", "eyelashes"]
 MEAN = np.array([0.485, 0.456, 0.406])
 STD = np.array([0.229, 0.224, 0.225])
 
+# NVIDIA GPU, then Mac GPU, then CPU
+PROVIDERS = [
+  ("CUDAExecutionProvider", {}),
+  ("CoreMLExecutionProvider", {"ModelFormat": "MLProgram"}),
+  ("CPUExecutionProvider", {}),
+]
+
 def load_segmenter(output_dir=OUTPUT_DIR) -> ort.InferenceSession:
-  ''' Downloads the segmentation model into output_dir (once) and loads it, on GPU if available. '''
+  ''' Returns the segmentation model, on the GPU if there is one. Downloads it the first time. '''
   path = hf_hub_download(repo_id=MODEL_REPO, filename=MODEL_FILE, cache_dir=output_dir)
-  if "CUDAExecutionProvider" in ort.get_available_providers():
+  available = ort.get_available_providers()
+  if "CUDAExecutionProvider" in available:
     ort.preload_dlls()
-  return ort.InferenceSession(path, providers=["CUDAExecutionProvider", "CPUExecutionProvider"])
+  return ort.InferenceSession(path, providers=[p for p in PROVIDERS if p[0] in available])
 
 def segment_image(model: ort.InferenceSession, image: np.ndarray) -> dict[str, np.ndarray]:
-  ''' Segments a grayscale eye image. Returns one boolean mask per class, the same size as the image. '''
+  ''' Returns one boolean mask per class, the same size as the image. '''
   x = cv.resize(image, MODEL_INPUT_SIZE).astype(np.float32) / 255
   x = (np.stack([x] * 3, axis=-1) - MEAN) / STD
   x = x.transpose(2, 0, 1)[None].astype(np.float32)
@@ -33,23 +41,23 @@ def segment_image(model: ort.InferenceSession, image: np.ndarray) -> dict[str, n
     name: cv.resize(p, (width, height), interpolation=cv.INTER_NEAREST) >= 0.5
     for name, p in zip(CLASSES, probabilities)
   }
-  
-def find_circle(mask):
+
+def find_circle(mask) -> tuple[float, float, float]:
   ''' Returns the circle (x, y, radius) around the biggest shape in the mask. '''
   contours, _ = cv.findContours(mask.astype(np.uint8), cv.RETR_EXTERNAL, cv.CHAIN_APPROX_NONE)
   biggest = max(contours, key=cv.contourArea)
   (x, y), radius = cv.minEnclosingCircle(biggest)
   return x, y, radius
 
-def visible_iris(masks, image):
-  ''' True where we can see real iris: not pupil, not eyelash, not a light reflection. '''
+def visible_iris(masks, image) -> np.ndarray:
+  ''' Returns a mask of the iris we can actually see: no pupil, eyelashes or light reflections. '''
   return masks["iris"] & ~masks["pupil"] & ~masks["eyelashes"] & (image < 250)
 
-def unwrap_iris(image, pupil, iris, size=(64, 512)):
-  ''' Unrolls the iris ring into a height x width strip. '''
+def unwrap_iris(image, pupil, iris, size=(64, 512)) -> np.ndarray:
+  ''' Returns the iris ring unrolled into a height x width strip. '''
   (px, py, pr), (ix, iy, ir) = pupil, iris
   height, width = size
-  
+
   angle = np.linspace(0, 2 * np.pi, width, endpoint=False)  # one per column
   t = np.linspace(0, 1, height)[:, None]                    # one per row: 0 = pupil edge, 1 = iris edge
 
