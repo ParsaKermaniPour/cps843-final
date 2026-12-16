@@ -34,17 +34,17 @@ def hamming_distance(codes_a, masks_a, codes_b, masks_b) -> np.ndarray:
   n_disagree = np.bitwise_count(disagree).sum(axis=1)
   return np.where(n_visible > 0, n_disagree / np.maximum(n_visible, 1), 1)
 
-def compare_codes(codes, masks, pairs, max_shift=16) -> np.ndarray:
-  ''' Returns the Hamming distance of each pair, at the sideways shift (head tilt) where they fit best. '''
+def compare_codes(codes, masks, pairs, max_shift=16, label=None) -> np.ndarray:
+  ''' Returns the Hamming distance of each pair, at the sideways shift (head tilt) where they fit best. Shows a progress bar if given a label. '''
   images, positions = np.unique(pairs[["a", "b"]], return_inverse=True)
   a, b = positions.reshape(-1, 2).T
   codes, masks = codes[images], np.repeat(masks[images][:, None], 2, axis=1)
   packed_codes, packed_masks = pack_bits(codes), pack_bits(masks)
 
   best = np.ones(len(pairs))
-  batches = np.array_split(np.arange(len(pairs)), len(pairs) // 200 + 1)
+  batches = np.array_split(np.arange(len(pairs)), len(pairs) // 20 + 1)
   with ThreadPoolExecutor() as threads:
-    for shift in range(-max_shift, max_shift + 1, 2):
+    for shift in tqdm(range(-max_shift, max_shift + 1, 2), desc=label, disable=label is None):
       shifted_codes = pack_bits(np.roll(codes, shift, axis=-1))
       shifted_masks = pack_bits(np.roll(masks, shift, axis=-1))
       distances = threads.map(lambda i: hamming_distance(
