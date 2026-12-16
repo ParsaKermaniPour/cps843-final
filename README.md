@@ -42,7 +42,7 @@ The first data cell downloads the dataset from Kaggle into `data/` (about 540 MB
 Later runs reuse the downloaded copy.
 
 Slow results (unwrapped irises and tuning scores) are saved in `cache/`, also not tracked by git.
-Without those files, the notebook computes them again, which can take an hour or more.
+Without those files, the notebook computes them again, which can take a long time.
 
 ## Updating `requirements.txt`
 
@@ -50,5 +50,5 @@ Without those files, the notebook computes them again, which can take an hour or
 package with `uv add` / `uv remove`, regenerate it:
 
 ```bash
-uv export --format requirements-txt --no-hashes -o requirements.txt
+uv export --format requirements-txt --no-hashes --emit-index-url -o requirements.txt
 ```

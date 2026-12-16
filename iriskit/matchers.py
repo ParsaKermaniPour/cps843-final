@@ -1,5 +1,4 @@
 from concurrent.futures import ThreadPoolExecutor
-from pathlib import Path
 
 import cv2 as cv
 import numpy as np
@@ -8,7 +7,7 @@ import torch
 from torchvision.models import resnet18, ResNet18_Weights
 from tqdm.auto import tqdm
 
-from iriskit.segment import MEAN, STD
+from iriskit.segment import MEAN, STD, OUTPUT_DIR
 
 # ---- Log-Gabor iris codes ----
 
@@ -79,7 +78,7 @@ def extract_features(image: np.ndarray, mask: np.ndarray | None = None) -> tuple
     descriptors = np.empty((0, 128))
   return points, descriptors.astype(np.uint8)
 
-def count_inliers(features_a: tuple, features_b: tuple) -> tuple[int, int]:
+def count_inliers(features_a: tuple, features_b: tuple, ratio=LOWE_RATIO, threshold=RANSAC_REPROJ_THRESH) -> tuple[int, int]:
   ''' Matches the SIFT features of two images. Returns (# of good matches, RANSAC inliers). '''
   points_a, descriptors_a = features_a
   points_b, descriptors_b = features_b
@@ -88,27 +87,27 @@ def count_inliers(features_a: tuple, features_b: tuple) -> tuple[int, int]:
 
   # Lowe's ratio test
   knn_matches = matcher.knnMatch(descriptors_a.astype(np.float32), descriptors_b.astype(np.float32), k=2)
-  good = [best for best, second in knn_matches if best.distance < LOWE_RATIO * second.distance]
+  good = [best for best, second in knn_matches if best.distance < ratio * second.distance]
   if len(good) < 4:  # findHomography needs at least 4 point pairs
     return len(good), 0
 
   # Find the homography most matches agree with; those matches are the inliers
   matched_a = points_a[[match.queryIdx for match in good]]
   matched_b = points_b[[match.trainIdx for match in good]]
-  _, inlier_mask = cv.findHomography(matched_a, matched_b, cv.RANSAC, RANSAC_REPROJ_THRESH)
+  _, inlier_mask = cv.findHomography(matched_a, matched_b, cv.RANSAC, threshold)
   if inlier_mask is None:
     return len(good), 0
   return len(good), int(inlier_mask.sum())
 
-def match_sift(strips, masks, pairs) -> np.ndarray:
+def match_sift(strips, masks, pairs, ratio=LOWE_RATIO, threshold=RANSAC_REPROJ_THRESH) -> np.ndarray:
   ''' Returns two counts for each pair: its good matches, and how many of those RANSAC kept. '''
   with ThreadPoolExecutor() as threads:
     features = list(tqdm(threads.map(extract_features, strips, masks.astype(np.uint8)), total=len(strips), desc="Finding features"))
-    counts = threads.map(count_inliers, [features[a] for a in pairs.a], [features[b] for b in pairs.b])
+    counts = threads.map(lambda a, b: count_inliers(features[a], features[b], ratio, threshold), pairs.a, pairs.b)
     return np.array(list(tqdm(counts, total=len(pairs), desc="Matching pairs")))
 
+# ---- ResNet18 + ArcFace ----
 
-# ResNet18
 def preprocess(strip: np.ndarray, mask: np.ndarray) -> torch.Tensor:
     ''' Turns a (64, 512) iris strip into a (3, 64, 512) tensor for ResNet. '''
     x = strip.astype(np.float32) / 255
@@ -117,8 +116,9 @@ def preprocess(strip: np.ndarray, mask: np.ndarray) -> torch.Tensor:
     x[:, ~mask] = 0                               # hides everything but iris
     return torch.from_numpy(x.astype(np.float32))
 
-def load_backbone() -> torch.nn.Module:
-    ''' Pretrained ResNet18 with the 1000-class guesser removed. '''
+def load_backbone(output_dir=OUTPUT_DIR) -> torch.nn.Module:
+    ''' Pretrained ResNet18 with the 1000-class guesser removed. Downloads it the first time. '''
+    torch.hub.set_dir(output_dir)
     model = resnet18(weights=ResNet18_Weights.DEFAULT)
     model.fc = torch.nn.Identity()
     return model
@@ -134,9 +134,7 @@ class IrisNet(torch.nn.Module):
         features = self.backbone(x)       # (batch, 512)
         card = self.embed(features)       # (batch, 256)
         return torch.nn.functional.normalize(card)  # make length 1
-    
-    
-# ---- ResNet18 + ArcFace ----
+
 class ArcFace(torch.nn.Module):
     ''' Training-only teacher: returns the loss (how wrong the cards are). '''
     def __init__(self, num_identities, embedding_size=256, scale=30.0, margin=0.5):
@@ -153,18 +151,17 @@ class ArcFace(torch.nn.Module):
     
 class IrisDataset(torch.utils.data.Dataset):
     ''' Gives back one (iris tensor, identity number) at a time. '''
-    def __init__(self, df, strip_dir="strips", augment=False):
-        self.paths = df.path.tolist()
+    def __init__(self, df, strips, masks, augment=False):
+        self.rows = df.index.to_numpy()
         self.labels = pd.factorize(df.identity)[0]   # names -> 0, 1, 2, ...
-        self.strip_dir = Path(strip_dir)
+        self.strips, self.masks = strips, masks
         self.augment = augment
 
     def __len__(self):
-        return len(self.paths)
+        return len(self.rows)
 
     def __getitem__(self, i):
-        d = np.load(self.strip_dir / f"{self.paths[i].stem}.npz")
-        strip, mask = d["strip"], d["mask"]
+        strip, mask = self.strips[self.rows[i]], self.masks[self.rows[i]]
         if self.augment:
             shift = np.random.randint(-16, 17)       # up to about 11 degrees of tilt
             strip = np.roll(strip, shift, axis=1)    # wraps around, like the ring does
@@ -191,10 +188,28 @@ def train(model, head, loader, epochs=1, device="cuda"):
             total += loss.item()
         print(f"epoch {epoch + 1}: loss {total / len(loader):.2f}")
 
+def train_resnet(df, strips, masks, margin=0.5, scale=30.0, epochs=20, seed=0) -> IrisNet:
+    ''' Returns a network trained on the images in df. '''
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    loader = torch.utils.data.DataLoader(IrisDataset(df, strips, masks, augment=True), batch_size=64, shuffle=True)
+    model = IrisNet()
+    head = ArcFace(num_identities=df.identity.nunique(), scale=scale, margin=margin)
+    train(model, head, loader, epochs)
+    return model
+
 @torch.no_grad()                      # don't track anything for learning
-def make_cards(model, df, batch_size=64, device="cuda"):
+def make_cards(model, df, strips, masks, batch_size=64, device="cuda"):
     ''' One ID card per image, in the same order as the rows of df. '''
     model.to(device).eval()           # eval: stop updating BatchNorm statistics
-    loader = torch.utils.data.DataLoader(IrisDataset(df), batch_size=batch_size, shuffle=False)
+    loader = torch.utils.data.DataLoader(IrisDataset(df, strips, masks), batch_size=batch_size, shuffle=False)
     cards = [model(images.to(device)).cpu() for images, _ in loader]
     return torch.cat(cards).numpy()   # (number of images, 256)
+
+def score_pairs(cards, df, pairs):
+    ''' Cosine similarity for every pair. '''
+    a = df.index.get_indexer(pairs.a)   # table label -> row number in cards
+    b = df.index.get_indexer(pairs.b)
+    if (a < 0).any() or (b < 0).any():
+        raise ValueError("pairs and df don't match: use the same fold for both")
+    return (cards[a] * cards[b]).sum(axis=1)  # cards have length 1, so this is the cosine
