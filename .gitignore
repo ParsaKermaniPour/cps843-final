@@ -17,6 +17,7 @@ model/
 
 # Datasets / caches
 data/
+cache/
 *.npy
 *.npz
 
