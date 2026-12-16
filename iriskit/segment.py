@@ -2,6 +2,8 @@ import cv2 as cv
 import numpy as np
 import onnxruntime as ort
 from huggingface_hub import hf_hub_download
+from pathlib import Path
+from iriskit.data import load_image
 
 OUTPUT_DIR = "model"
 
@@ -56,3 +58,25 @@ def unwrap_iris(image, pupil, iris, size=(64, 512)):
   x = (1 - t) * (px + pr * np.cos(angle)) + t * (ix + ir * np.cos(angle))
   y = (1 - t) * (py + pr * np.sin(angle)) + t * (iy + ir * np.sin(angle))
   return cv.remap(image, x.astype(np.float32), y.astype(np.float32), cv.INTER_LINEAR)
+
+def process_image(model, image):
+  ''' Eye photo in, (strip, strip_mask) out. '''
+  masks = segment_image(model, image)
+  pupil = find_circle(masks["pupil"])
+  iris = find_circle(masks["iris"] | masks["pupil"])
+  visible = visible_iris(masks, image)
+
+  strip = unwrap_iris(image, pupil, iris)
+  strip_mask = unwrap_iris(visible.astype(np.uint8), pupil, iris) == 1
+  return strip, strip_mask
+
+def process_all(model, paths, out_dir="strips"):
+  ''' Saves a strip for every image. '''
+  out = Path(out_dir)
+  out.mkdir(exist_ok=True)
+  for path in paths:
+    file = out / f"{path.stem}.npz"
+    if file.exists():          # already done, skip
+      continue
+    strip, mask = process_image(model, load_image(path))
+    np.savez(file, strip=strip, mask=mask)
