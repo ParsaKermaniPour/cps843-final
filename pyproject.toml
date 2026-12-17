@@ -1,7 +1,7 @@
 [project]
 name = "cps843-final"
 version = "0.1.0"
-description = "Add your description here"
+description = "Comparing Log-Gabor, SIFT + RANSAC and ResNet18 + ArcFace iris matchers on CASIA-Iris-Thousand"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [

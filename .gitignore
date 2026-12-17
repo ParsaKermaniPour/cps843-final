@@ -32,3 +32,7 @@ cache/
 # Environment variables
 .env
 env
+
+# Report Files
+final_report/
+progress_report/

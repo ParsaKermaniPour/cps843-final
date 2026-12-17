@@ -64,3 +64,15 @@ def unwrap_iris(image, pupil, iris, size=(64, 512)) -> np.ndarray:
   x = (1 - t) * (px + pr * np.cos(angle)) + t * (ix + ir * np.cos(angle))
   y = (1 - t) * (py + pr * np.sin(angle)) + t * (iy + ir * np.sin(angle))
   return cv.remap(image, x.astype(np.float32), y.astype(np.float32), cv.INTER_LINEAR)
+
+def extract_iris(model, image) -> tuple | None:
+  ''' Returns the strip of an image, its mask, and the pupil and iris circles. None if no iris is found. '''
+  masks = segment_image(model, image)
+  if not masks["pupil"].any() or not masks["iris"].any():
+    return None
+
+  pupil = find_circle(masks["pupil"])
+  iris = find_circle(masks["iris"] | masks["pupil"])
+  strip = unwrap_iris(image, pupil, iris)
+  mask = unwrap_iris(visible_iris(masks, image).astype(np.uint8), pupil, iris) == 1
+  return strip, mask, pupil, iris

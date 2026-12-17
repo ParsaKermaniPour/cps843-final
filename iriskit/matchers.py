@@ -84,6 +84,8 @@ def count_inliers(features_a: tuple, features_b: tuple, ratio=LOWE_RATIO, thresh
   points_b, descriptors_b = features_b
   if len(descriptors_a) == 0 or len(descriptors_b) < 2:
     return 0, 0
+  
+  cv.setRNGSeed(0)  # FLANN's search is random, but we want reproducible results
 
   # Lowe's ratio test
   knn_matches = matcher.knnMatch(descriptors_a.astype(np.float32), descriptors_b.astype(np.float32), k=2)
@@ -108,108 +110,111 @@ def match_sift(strips, masks, pairs, ratio=LOWE_RATIO, threshold=RANSAC_REPROJ_T
 
 # ---- ResNet18 + ArcFace ----
 
+# NVIDIA GPU, then Mac GPU, then CPU
+DEVICE = "cuda" if torch.cuda.is_available() else "mps" if torch.backends.mps.is_available() else "cpu"
+
 def preprocess(strip: np.ndarray, mask: np.ndarray) -> torch.Tensor:
-    ''' Turns a (64, 512) iris strip into a (3, 64, 512) tensor for ResNet. '''
-    x = strip.astype(np.float32) / 255
-    x = np.stack([x] * 3)                         # 3 copies -> (3, 64, 512)
-    x = (x - MEAN[:, None, None]) / STD[:, None, None]  # what pretrained ResNet expects
-    x[:, ~mask] = 0                               # hides everything but iris
-    return torch.from_numpy(x.astype(np.float32))
+  ''' Turns a (64, 512) iris strip into a (3, 64, 512) tensor for ResNet. '''
+  x = strip.astype(np.float32) / 255
+  x = np.stack([x] * 3)                         # 3 copies -> (3, 64, 512)
+  x = (x - MEAN[:, None, None]) / STD[:, None, None]  # what pretrained ResNet expects
+  x[:, ~mask] = 0                               # hides everything but iris
+  return torch.from_numpy(x.astype(np.float32))
 
 def load_backbone(output_dir=OUTPUT_DIR) -> torch.nn.Module:
-    ''' Pretrained ResNet18 with the 1000-class guesser removed. Downloads it the first time. '''
-    torch.hub.set_dir(output_dir)
-    model = resnet18(weights=ResNet18_Weights.DEFAULT)
-    model.fc = torch.nn.Identity()
-    return model
+  ''' Pretrained ResNet18 with the 1000-class guesser removed. Downloads it the first time. '''
+  torch.hub.set_dir(output_dir)
+  model = resnet18(weights=ResNet18_Weights.DEFAULT)
+  model.fc = torch.nn.Identity()
+  return model
 
 class IrisNet(torch.nn.Module):
-    ''' ResNet18 + embedding layer: iris tensor in, ID card out. '''
-    def __init__(self, embedding_size=256):
-        super().__init__()
-        self.backbone = load_backbone()
-        self.embed = torch.nn.Linear(512, embedding_size)
+  ''' ResNet18 + embedding layer: iris tensor in, ID card out. '''
+  def __init__(self, embedding_size=256):
+    super().__init__()
+    self.backbone = load_backbone()
+    self.embed = torch.nn.Linear(512, embedding_size)
 
-    def forward(self, x):
-        features = self.backbone(x)       # (batch, 512)
-        card = self.embed(features)       # (batch, 256)
-        return torch.nn.functional.normalize(card)  # make length 1
+  def forward(self, x):
+    features = self.backbone(x)       # (batch, 512)
+    card = self.embed(features)       # (batch, 256)
+    return torch.nn.functional.normalize(card)  # make length 1
 
 class ArcFace(torch.nn.Module):
-    ''' Training-only teacher: returns the loss (how wrong the cards are). '''
-    def __init__(self, num_identities, embedding_size=256, scale=30.0, margin=0.5):
-        super().__init__()
-        self.flags = torch.nn.Parameter(torch.randn(num_identities, embedding_size))
-        self.scale, self.margin = scale, margin
+  ''' Training-only teacher: returns the loss (how wrong the cards are). '''
+  def __init__(self, num_identities, embedding_size=256, scale=30.0, margin=0.5):
+    super().__init__()
+    self.flags = torch.nn.Parameter(torch.randn(num_identities, embedding_size))
+    self.scale, self.margin = scale, margin
 
-    def forward(self, cards, labels):
-        cos = cards @ torch.nn.functional.normalize(self.flags).T   # similarity to every flag
-        angle = torch.acos(cos.clamp(-1 + 1e-6, 1 - 1e-6))          # turn into angles
-        correct = torch.nn.functional.one_hot(labels, len(self.flags)).bool()
-        logits = torch.where(correct, torch.cos(angle + self.margin), cos)  # make the correct one look worse
-        return torch.nn.functional.cross_entropy(logits * self.scale, labels)
-    
+  def forward(self, cards, labels):
+    cos = cards @ torch.nn.functional.normalize(self.flags).T   # similarity to every flag
+    angle = torch.acos(cos.clamp(-1 + 1e-6, 1 - 1e-6))          # turn into angles
+    correct = torch.nn.functional.one_hot(labels, len(self.flags)).bool()
+    logits = torch.where(correct, torch.cos(angle + self.margin), cos)  # make the correct one look worse
+    return torch.nn.functional.cross_entropy(logits * self.scale, labels)
+
 class IrisDataset(torch.utils.data.Dataset):
-    ''' Gives back one (iris tensor, identity number) at a time. '''
-    def __init__(self, df, strips, masks, augment=False):
-        self.rows = df.index.to_numpy()
-        self.labels = pd.factorize(df.identity)[0]   # names -> 0, 1, 2, ...
-        self.strips, self.masks = strips, masks
-        self.augment = augment
+  ''' Gives back one (iris tensor, identity number) at a time. '''
+  def __init__(self, df, strips, masks, augment=False):
+    self.rows = df.index.to_numpy()
+    self.labels = pd.factorize(df.identity)[0]   # names -> 0, 1, 2, ...
+    self.strips, self.masks = strips, masks
+    self.augment = augment
 
-    def __len__(self):
-        return len(self.rows)
+  def __len__(self):
+    return len(self.rows)
 
-    def __getitem__(self, i):
-        strip, mask = self.strips[self.rows[i]], self.masks[self.rows[i]]
-        if self.augment:
-            shift = np.random.randint(-16, 17)       # up to about 11 degrees of tilt
-            strip = np.roll(strip, shift, axis=1)    # wraps around, like the ring does
-            mask = np.roll(mask, shift, axis=1)      # mask must move with the strip
-        return preprocess(strip, mask), int(self.labels[i])
-    
-def train(model, head, loader, epochs=1, device="cuda"):
-    ''' Trains the student (model) using the teacher (head). '''
-    model.to(device).train()
-    head.to(device).train()
-    optimizer = torch.optim.Adam([
-        {"params": model.parameters(), "lr": 1e-4},   # gentle, ResNet is pretrained
-        {"params": head.parameters(), "lr": 1e-3},    # faster, flags start random
-    ])
+  def __getitem__(self, i):
+    strip, mask = self.strips[self.rows[i]], self.masks[self.rows[i]]
+    if self.augment:
+      shift = np.random.randint(-16, 17)       # up to about 11 degrees of tilt
+      strip = np.roll(strip, shift, axis=1)    # wraps around, like the ring does
+      mask = np.roll(mask, shift, axis=1)      # mask must move with the strip
+    return preprocess(strip, mask), int(self.labels[i])
 
-    for epoch in range(epochs):
-        total = 0
-        for images, labels in loader:
-            images, labels = images.to(device), labels.to(device)
-            loss = head(model(images), labels)  # how wrong?
-            optimizer.zero_grad()               # forget last batch's fixes
-            loss.backward()                     # work out who caused the mistake
-            optimizer.step()                    # nudge the weights
-            total += loss.item()
-        print(f"epoch {epoch + 1}: loss {total / len(loader):.2f}")
+def train(model, head, loader, epochs=1, device=DEVICE):
+  ''' Trains the student (model) using the teacher (head). '''
+  model.to(device).train()
+  head.to(device).train()
+  optimizer = torch.optim.Adam([
+    {"params": model.parameters(), "lr": 1e-4},   # gentle, ResNet is pretrained
+    {"params": head.parameters(), "lr": 1e-3},    # faster, flags start random
+  ])
+
+  for epoch in range(epochs):
+    total = 0
+    for images, labels in loader:
+      images, labels = images.to(device), labels.to(device)
+      loss = head(model(images), labels)  # how wrong?
+      optimizer.zero_grad()               # forget last batch's fixes
+      loss.backward()                     # work out who caused the mistake
+      optimizer.step()                    # nudge the weights
+      total += loss.item()
+    print(f"epoch {epoch + 1}: loss {total / len(loader):.2f}")
 
 def train_resnet(df, strips, masks, margin=0.5, scale=30.0, epochs=20, seed=0) -> IrisNet:
-    ''' Returns a network trained on the images in df. '''
-    torch.manual_seed(seed)
-    np.random.seed(seed)
-    loader = torch.utils.data.DataLoader(IrisDataset(df, strips, masks, augment=True), batch_size=64, shuffle=True)
-    model = IrisNet()
-    head = ArcFace(num_identities=df.identity.nunique(), scale=scale, margin=margin)
-    train(model, head, loader, epochs)
-    return model
+  ''' Returns a network trained on the images in df. '''
+  torch.manual_seed(seed)
+  np.random.seed(seed)
+  loader = torch.utils.data.DataLoader(IrisDataset(df, strips, masks, augment=True), batch_size=64, shuffle=True)
+  model = IrisNet()
+  head = ArcFace(num_identities=df.identity.nunique(), scale=scale, margin=margin)
+  train(model, head, loader, epochs)
+  return model
 
 @torch.no_grad()                      # don't track anything for learning
-def make_cards(model, df, strips, masks, batch_size=64, device="cuda"):
-    ''' One ID card per image, in the same order as the rows of df. '''
-    model.to(device).eval()           # eval: stop updating BatchNorm statistics
-    loader = torch.utils.data.DataLoader(IrisDataset(df, strips, masks), batch_size=batch_size, shuffle=False)
-    cards = [model(images.to(device)).cpu() for images, _ in loader]
-    return torch.cat(cards).numpy()   # (number of images, 256)
+def make_cards(model, df, strips, masks, batch_size=64, device=DEVICE):
+  ''' One ID card per image, in the same order as the rows of df. '''
+  model.to(device).eval()           # eval: stop updating BatchNorm statistics
+  loader = torch.utils.data.DataLoader(IrisDataset(df, strips, masks), batch_size=batch_size, shuffle=False)
+  cards = [model(images.to(device)).cpu() for images, _ in loader]
+  return torch.cat(cards).numpy()   # (number of images, 256)
 
 def score_pairs(cards, df, pairs):
-    ''' Cosine similarity for every pair. '''
-    a = df.index.get_indexer(pairs.a)   # table label -> row number in cards
-    b = df.index.get_indexer(pairs.b)
-    if (a < 0).any() or (b < 0).any():
-        raise ValueError("pairs and df don't match: use the same fold for both")
-    return (cards[a] * cards[b]).sum(axis=1)  # cards have length 1, so this is the cosine
+  ''' Cosine similarity for every pair. '''
+  a = df.index.get_indexer(pairs.a)   # table label -> row number in cards
+  b = df.index.get_indexer(pairs.b)
+  if (a < 0).any() or (b < 0).any():
+    raise ValueError("pairs and df don't match: use the same fold for both")
+  return (cards[a] * cards[b]).sum(axis=1)  # cards have length 1, so this is the cosine

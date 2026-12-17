@@ -1,12 +1,13 @@
 # Is Iris Matching Good Enough for Biometric Authentication?
 
-CPS 843 final project, Group 69: Uttiya Dutta, Felix Nguyen, Parsa Kermani Pour.
+CPS 843 final project, Group 69: Uttiya Dutta, Parsa Kermani Pour, Felix Nguyen.
 
 We compare three iris matchers (Log-Gabor iris codes, SIFT + RANSAC, and ResNet18 + ArcFace)
 on the CASIA-Iris-Thousand dataset.
 
 - `project.ipynb`: the notebook that runs the whole project, step by step
 - `iriskit/`: the modules the notebook uses (data, segmentation, matchers, evaluation)
+- `graphs/`: the figures from the report, saved by the notebook
 
 ## Setup
 
@@ -35,14 +36,21 @@ pip install -r requirements.txt
 
 Make sure `python` is version 3.12 or newer (`python --version`).
 
+### Hugging Face token (optional)
+
+The segmentation model is downloaded from Hugging Face, which works without an account. If you have a token,
+copy `.env.example` to `.env` and put it there to avoid download limits.
+
 ### Running the notebook
 
 Open `project.ipynb` in VS Code and select the `.venv` environment as the kernel.
 The first data cell downloads the dataset from Kaggle into `data/` (about 540 MB, not tracked by git).
 Later runs reuse the downloaded copy.
 
-Slow results (unwrapped irises and tuning scores) are saved in `cache/`, also not tracked by git.
-Without those files, the notebook computes them again, which can take a long time.
+Slow results (unwrapped irises, matcher scores and tuning results) are saved in `cache/`, also not tracked by git.
+To skip recomputing them, download our [cache.zip](https://drive.google.com/file/d/1pCYQQrYqT4Rqii3daTN8vgL_l0L15n8e/view?usp=sharing) (about 400 MB)
+and unzip it in the project folder, so that you have a `cache/` folder next to `project.ipynb`.
+Without it, the notebook computes everything again, which can take a long time.
 
 ## Updating `requirements.txt`
 
